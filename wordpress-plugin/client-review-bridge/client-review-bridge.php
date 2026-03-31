@@ -16,6 +16,9 @@ class Client_Review_Bridge {
     public function __construct() {
         add_action('admin_menu', array($this, 'register_admin_pages'));
         add_action('admin_init', array($this, 'register_settings'));
+        add_action('add_meta_boxes', array($this, 'register_annotation_meta_box'));
+        add_action('admin_footer-post.php', array($this, 'render_post_editor_annotation_script'));
+        add_action('admin_footer-post-new.php', array($this, 'render_post_editor_annotation_script'));
         add_action('wp_footer', array($this, 'render_frontend_focus_script'));
     }
 
@@ -82,12 +85,37 @@ class Client_Review_Bridge {
         return $body['changes'];
     }
 
+    private function get_post_changes($post_id) {
+        $changes = $this->fetch_changes();
+
+        if (is_wp_error($changes)) {
+            return $changes;
+        }
+
+        return array_values(array_filter($changes, function ($change) use ($post_id) {
+            return isset($change['postId']) && intval($change['postId']) === intval($post_id);
+        }));
+    }
+
     private function build_action_url($change) {
         if (!empty($change['elementFeedback']['selector']) && !empty($change['pageUrl'])) {
+            $latest_message = $change['summary'];
+
+            if (!empty($change['comments']) && is_array($change['comments'])) {
+                $last_comment = end($change['comments']);
+
+                if (!empty($last_comment['message'])) {
+                    $latest_message = $last_comment['message'];
+                }
+            }
+
             return add_query_arg(
                 array(
                     'crb_selector' => $change['elementFeedback']['selector'],
-                    'crb_change' => $change['id']
+                    'crb_change' => $change['id'],
+                    'crb_message' => $latest_message,
+                    'crb_type' => !empty($change['elementFeedback']['feedbackType']) ? $change['elementFeedback']['feedbackType'] : $change['status'],
+                    'crb_client' => $change['assignedClientEmail']
                 ),
                 $change['pageUrl']
             );
@@ -165,6 +193,64 @@ class Client_Review_Bridge {
         update_option(self::OPTION_KEY, $settings);
 
         return $register_body;
+    }
+
+    public function register_annotation_meta_box() {
+        $post_types = get_post_types(array('public' => true), 'names');
+
+        foreach ($post_types as $post_type) {
+            add_meta_box(
+                'crb_annotations',
+                'Client Annotations',
+                array($this, 'render_annotation_meta_box'),
+                $post_type,
+                'normal',
+                'high'
+            );
+        }
+    }
+
+    public function render_annotation_meta_box($post) {
+        $changes = $this->get_post_changes($post->ID);
+
+        if (is_wp_error($changes)) {
+            echo '<p>' . esc_html($changes->get_error_message()) . '</p>';
+            return;
+        }
+
+        if (empty($changes)) {
+            echo '<p>No client annotations for this item yet.</p>';
+            return;
+        }
+
+        echo '<div class="crb-annotation-list">';
+
+        foreach ($changes as $change) {
+            $text_preview = !empty($change['elementFeedback']['textPreview']) ? $change['elementFeedback']['textPreview'] : $change['postTitle'];
+            $selector = !empty($change['elementFeedback']['selector']) ? $change['elementFeedback']['selector'] : '';
+            $feedback_type = !empty($change['elementFeedback']['feedbackType']) ? $change['elementFeedback']['feedbackType'] : $change['status'];
+            $latest_message = !empty($change['comments']) ? end($change['comments'])['message'] : $change['summary'];
+            ?>
+            <div
+                class="crb-annotation-card"
+                data-crb-change-id="<?php echo esc_attr($change['id']); ?>"
+                data-crb-text-preview="<?php echo esc_attr($text_preview); ?>"
+                data-crb-selector="<?php echo esc_attr($selector); ?>"
+            >
+                <div class="crb-annotation-target">
+                    <strong><?php echo esc_html($text_preview); ?></strong>
+                </div>
+                <p class="crb-annotation-message"><?php echo esc_html($latest_message); ?></p>
+                <div class="crb-annotation-meta">
+                    <span><?php echo esc_html($feedback_type); ?></span>
+                    <span><?php echo esc_html($change['assignedClientEmail']); ?></span>
+                    <span><?php echo esc_html($change['updatedAt']); ?></span>
+                </div>
+            </div>
+            <?php
+        }
+
+        echo '</div>';
     }
 
     public function render_reviews_page() {
@@ -295,6 +381,9 @@ class Client_Review_Bridge {
           (function () {
             const params = new URLSearchParams(window.location.search);
             const encodedSelector = params.get("crb_selector");
+            const message = params.get("crb_message");
+            const feedbackType = params.get("crb_type");
+            const clientEmail = params.get("crb_client");
 
             if (!encodedSelector) {
               return;
@@ -312,9 +401,145 @@ class Client_Review_Bridge {
             element.style.outlineOffset = "6px";
             element.style.transition = "outline 0.2s ease";
 
+            if (message) {
+              const existingCard = document.getElementById("crb-feedback-card");
+
+              if (existingCard) {
+                existingCard.remove();
+              }
+
+              const card = document.createElement("div");
+              card.id = "crb-feedback-card";
+              card.style.marginTop = "12px";
+              card.style.padding = "14px 16px";
+              card.style.borderRadius = "12px";
+              card.style.border = "2px solid #3f8cff";
+              card.style.background = "#fffdf8";
+              card.style.boxShadow = "0 16px 32px rgba(0, 0, 0, 0.10)";
+              card.style.color = "#172033";
+              card.style.maxWidth = "720px";
+
+              const title = document.createElement("div");
+              title.style.fontWeight = "700";
+              title.style.marginBottom = "8px";
+              title.textContent = "Client Feedback";
+
+              const meta = document.createElement("div");
+              meta.style.fontSize = "12px";
+              meta.style.color = "#5c6475";
+              meta.style.marginBottom = "8px";
+              meta.textContent = [feedbackType || "feedback", clientEmail || ""].filter(Boolean).join(" - ");
+
+              const body = document.createElement("div");
+              body.style.fontSize = "14px";
+              body.style.lineHeight = "1.6";
+              body.textContent = message;
+
+              card.appendChild(title);
+              card.appendChild(meta);
+              card.appendChild(body);
+
+              element.insertAdjacentElement("afterend", card);
+            }
+
             setTimeout(function () {
               element.style.outline = "4px solid #19d3a6";
             }, 1200);
+          })();
+        </script>
+        <?php
+    }
+
+    public function render_post_editor_annotation_script() {
+        global $post;
+
+        if (!$post || !current_user_can('edit_post', $post->ID)) {
+            return;
+        }
+        ?>
+        <style>
+          .crb-annotation-list {
+            display: grid;
+            gap: 14px;
+          }
+          .crb-annotation-card {
+            border: 1px solid #dcdcde;
+            border-radius: 12px;
+            padding: 14px;
+            background: #fff;
+          }
+          .crb-annotation-target {
+            border-left: 5px solid #3f8cff;
+            background: #eef5ff;
+            padding: 12px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+          }
+          .crb-annotation-message {
+            margin: 0 0 10px;
+            font-size: 14px;
+          }
+          .crb-annotation-meta {
+            display: flex;
+            gap: 12px;
+            flex-wrap: wrap;
+            color: #50575e;
+            font-size: 12px;
+          }
+          .crb-editor-highlight {
+            outline: 3px solid #3f8cff !important;
+            outline-offset: 4px !important;
+            border-radius: 4px;
+            background: rgba(63, 140, 255, 0.08);
+          }
+        </style>
+        <script>
+          (function () {
+            const cards = Array.from(document.querySelectorAll("[data-crb-change-id]"));
+
+            if (!cards.length) {
+              return;
+            }
+
+            function collectEditorTargets() {
+              return [
+                ...document.querySelectorAll(".block-editor-writing-flow p, .block-editor-writing-flow h1, .block-editor-writing-flow h2, .block-editor-writing-flow h3, .block-editor-writing-flow h4, .block-editor-writing-flow li, .editor-post-title__input"),
+                ...document.querySelectorAll("textarea.wp-editor-area, #content")
+              ];
+            }
+
+            function highlightMatch(textPreview) {
+              if (!textPreview) {
+                return;
+              }
+
+              const normalizedNeedle = textPreview.trim().toLowerCase();
+              const targets = collectEditorTargets();
+
+              for (const target of targets) {
+                const content = (target.value || target.textContent || "").trim().toLowerCase();
+
+                if (!content || content.indexOf(normalizedNeedle) === -1) {
+                  continue;
+                }
+
+                const elementToHighlight = target.closest(".block-editor-block-list__block, .wp-editor-wrap, .editor-post-title") || target;
+                elementToHighlight.classList.add("crb-editor-highlight");
+                return;
+              }
+            }
+
+            cards.forEach((card) => {
+              highlightMatch(card.dataset.crbTextPreview || "");
+            });
+
+            const observer = new MutationObserver(function () {
+              cards.forEach((card) => {
+                highlightMatch(card.dataset.crbTextPreview || "");
+              });
+            });
+
+            observer.observe(document.body, { childList: true, subtree: true });
           })();
         </script>
         <?php
