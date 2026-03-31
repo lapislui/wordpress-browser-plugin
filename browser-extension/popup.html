@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Client Review Login</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="popup-shell">
+      <h1>Client Review</h1>
+      <form id="login-form">
+        <label>
+          React server URL
+          <input id="serverUrl" type="url" placeholder="http://localhost:4010" required />
+        </label>
+        <label>
+          Site URL
+          <input id="siteUrl" type="url" placeholder="http://browser.site" required />
+        </label>
+        <label>
+          Email
+          <input id="email" type="email" placeholder="client@example.com" required />
+        </label>
+        <label>
+          Password
+          <input id="password" type="password" placeholder="demo123" required />
+        </label>
+        <button type="submit">Login</button>
+      </form>
+      <p id="status"></p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>

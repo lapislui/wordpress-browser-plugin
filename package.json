@@ -1,0 +1,13 @@
+{
+  "name": "client-review-system",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "react-server"
+  ],
+  "scripts": {
+    "dev": "npm --workspace react-server run dev",
+    "dev:server": "npm --workspace react-server run dev",
+    "build:server": "npm --workspace react-server run build"
+  }
+}
