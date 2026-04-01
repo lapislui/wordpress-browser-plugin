@@ -52,7 +52,9 @@ class Client_Review_Bridge {
             'react_server_url' => 'http://localhost:4010',
             'site_url' => home_url(),
             'site_name' => get_bloginfo('name'),
-            'site_api_key' => ''
+            'site_api_key' => '',
+            'developer_email' => '',
+            'developer_password' => ''
         );
 
         return wp_parse_args(get_option(self::OPTION_KEY, array()), $defaults);
@@ -195,6 +197,117 @@ class Client_Review_Bridge {
         return $register_body;
     }
 
+    private function get_developer_token() {
+        $settings = $this->get_settings();
+
+        if (empty($settings['developer_email']) || empty($settings['developer_password'])) {
+            return new WP_Error('crb_missing_developer_credentials', 'Save developer email and password in Client Review settings first.');
+        }
+
+        $login_response = wp_remote_post(
+            trailingslashit($settings['react_server_url']) . 'auth/login',
+            array(
+                'timeout' => 10,
+                'headers' => array('Content-Type' => 'application/json'),
+                'body' => wp_json_encode(array(
+                    'siteUrl' => $settings['site_url'],
+                    'email' => $settings['developer_email'],
+                    'password' => $settings['developer_password']
+                ))
+            )
+        );
+
+        if (is_wp_error($login_response)) {
+            return $login_response;
+        }
+
+        $login_body = json_decode(wp_remote_retrieve_body($login_response), true);
+
+        if (wp_remote_retrieve_response_code($login_response) >= 300 || empty($login_body['token'])) {
+            return new WP_Error('crb_developer_login_failed', 'Developer login failed. Check saved credentials in Client Review settings.');
+        }
+
+        return $login_body['token'];
+    }
+
+    private function process_change_actions() {
+        if (!current_user_can('manage_options') || empty($_POST['crb_change_action'])) {
+            return null;
+        }
+
+        check_admin_referer('crb_change_action');
+
+        $change_id = isset($_POST['crb_change_id']) ? sanitize_text_field(wp_unslash($_POST['crb_change_id'])) : '';
+        $action = sanitize_text_field(wp_unslash($_POST['crb_change_action']));
+        $reply_message = isset($_POST['crb_reply_message']) ? sanitize_textarea_field(wp_unslash($_POST['crb_reply_message'])) : '';
+
+        if (empty($change_id)) {
+            return new WP_Error('crb_missing_change_id', 'Missing change ID.');
+        }
+
+        $token = $this->get_developer_token();
+
+        if (is_wp_error($token)) {
+            return $token;
+        }
+
+        $settings = $this->get_settings();
+
+        if ($action === 'mark_completed') {
+            $response = wp_remote_post(
+                trailingslashit($settings['react_server_url']) . 'changes/' . rawurlencode($change_id) . '/decision',
+                array(
+                    'timeout' => 10,
+                    'headers' => array(
+                        'Content-Type' => 'application/json',
+                        'Authorization' => 'Bearer ' . $token
+                    ),
+                    'body' => wp_json_encode(array('decision' => 'approved'))
+                )
+            );
+
+            if (is_wp_error($response)) {
+                return $response;
+            }
+
+            if (wp_remote_retrieve_response_code($response) >= 300) {
+                return new WP_Error('crb_mark_completed_failed', 'Could not mark this suggestion as completed.');
+            }
+
+            return array('message' => 'Suggestion marked as completed.');
+        }
+
+        if ($action === 'reply') {
+            if (empty($reply_message)) {
+                return new WP_Error('crb_missing_reply', 'Write a reply before sending it.');
+            }
+
+            $response = wp_remote_post(
+                trailingslashit($settings['react_server_url']) . 'changes/' . rawurlencode($change_id) . '/comments',
+                array(
+                    'timeout' => 10,
+                    'headers' => array(
+                        'Content-Type' => 'application/json',
+                        'Authorization' => 'Bearer ' . $token
+                    ),
+                    'body' => wp_json_encode(array('message' => $reply_message))
+                )
+            );
+
+            if (is_wp_error($response)) {
+                return $response;
+            }
+
+            if (wp_remote_retrieve_response_code($response) >= 300) {
+                return new WP_Error('crb_reply_failed', 'Could not send reply to the client.');
+            }
+
+            return array('message' => 'Reply sent to client.');
+        }
+
+        return null;
+    }
+
     public function register_annotation_meta_box() {
         $post_types = get_post_types(array('public' => true), 'names');
 
@@ -259,9 +372,14 @@ class Client_Review_Bridge {
         }
 
         $registration_result = null;
+        $change_action_result = null;
 
         if (isset($_POST['crb_register_site'])) {
             $registration_result = $this->register_site_with_server();
+        }
+
+        if (isset($_POST['crb_change_action'])) {
+            $change_action_result = $this->process_change_actions();
         }
 
         $changes = $this->fetch_changes();
@@ -279,6 +397,11 @@ class Client_Review_Bridge {
                         and site API key saved to this plugin.
                     </p>
                 </div>
+            <?php endif; ?>
+            <?php if (is_wp_error($change_action_result)) : ?>
+                <div class="notice notice-error"><p><?php echo esc_html($change_action_result->get_error_message()); ?></p></div>
+            <?php elseif (is_array($change_action_result)) : ?>
+                <div class="notice notice-success"><p><?php echo esc_html($change_action_result['message']); ?></p></div>
             <?php endif; ?>
             <h2>Register This Site and Client</h2>
             <form method="post">
@@ -346,6 +469,24 @@ class Client_Review_Bridge {
                                         <a class="button button-primary" href="<?php echo esc_url($this->build_action_url($change)); ?>" target="_blank" rel="noopener noreferrer">
                                             <?php echo !empty($change['elementFeedback']) ? 'Open page change' : 'Open wp-admin editor'; ?>
                                         </a>
+                                        <form method="post" style="margin-top:10px;">
+                                            <?php wp_nonce_field('crb_change_action'); ?>
+                                            <input type="hidden" name="crb_change_id" value="<?php echo esc_attr($change['id']); ?>" />
+                                            <input type="hidden" name="crb_change_action" value="mark_completed" />
+                                            <button class="button button-secondary" type="submit" style="margin-top:8px;">Mark Completed</button>
+                                        </form>
+                                        <form method="post" style="margin-top:10px;">
+                                            <?php wp_nonce_field('crb_change_action'); ?>
+                                            <input type="hidden" name="crb_change_id" value="<?php echo esc_attr($change['id']); ?>" />
+                                            <input type="hidden" name="crb_change_action" value="reply" />
+                                            <textarea
+                                                name="crb_reply_message"
+                                                rows="3"
+                                                style="width:100%;margin-top:8px;"
+                                                placeholder="Reply to client..."
+                                            ></textarea>
+                                            <button class="button" type="submit" style="margin-top:8px;">Send Reply</button>
+                                        </form>
                                     </td>
                                 </tr>
                                 <?php if (!empty($change['comments'])) : ?>
@@ -604,6 +745,31 @@ class Client_Review_Bridge {
                                 value="<?php echo esc_attr($settings['site_api_key']); ?>"
                             />
                             <p class="description">Returned by the React server when you register the site.</p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="developer_email_setting">Developer email</label></th>
+                        <td>
+                            <input
+                                name="<?php echo esc_attr(self::OPTION_KEY); ?>[developer_email]"
+                                id="developer_email_setting"
+                                type="email"
+                                class="regular-text"
+                                value="<?php echo esc_attr($settings['developer_email']); ?>"
+                            />
+                        </td>
+                    </tr>
+                    <tr>
+                        <th scope="row"><label for="developer_password_setting">Developer password</label></th>
+                        <td>
+                            <input
+                                name="<?php echo esc_attr(self::OPTION_KEY); ?>[developer_password]"
+                                id="developer_password_setting"
+                                type="password"
+                                class="regular-text"
+                                value="<?php echo esc_attr($settings['developer_password']); ?>"
+                            />
+                            <p class="description">Used by this plugin to mark changes completed and send replies to clients.</p>
                         </td>
                     </tr>
                 </table>
